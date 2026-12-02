@@ -502,6 +502,9 @@ pub(crate) fn serve(
         || (!udp && !ip)
         || !capsules_ok(text)
         || crate::proxy::header_value_in(text, "host").is_none()
+        || crate::proxy::header_value_in(text, "content-length").is_some()
+        || crate::proxy::header_value_in(text, "content-type").is_some()
+        || crate::proxy::header_value_in(text, "transfer-encoding").is_some()
     {
         wire.send(&refusal(400));
         return;
@@ -835,5 +838,53 @@ mod tests {
         );
         assert_eq!(target_path("Http://edge.example"), "/");
         assert_eq!(target_path("Http://edge.example?x=1"), "/?x=1");
+    }
+
+    struct Capture {
+        input: std::io::Cursor<Vec<u8>>,
+        out: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl Read for Capture {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.input.read(buf)
+        }
+    }
+
+    impl Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.out
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_masque_upgrade_rejects_content_headers() {
+        let request = b"GET /.well-known/masque/ip/*/*/ HTTP/1.1\r\nHost: edge.example\r\nConnection: Upgrade\r\nUpgrade: connect-ip\r\nCapsule-Protocol: ?1\r\nAuthorization: Basic YTpi\r\nContent-Length: 1\r\n\r\n";
+        let out = Arc::new(std::sync::Mutex::new(Vec::new()));
+        serve(
+            Capture {
+                input: std::io::Cursor::new(request.to_vec()),
+                out: Arc::clone(&out),
+            },
+            masque::test_shared(),
+            Arc::new(masque::test_spec()),
+            None,
+        );
+        let written = out
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            written.starts_with(b"HTTP/1.1 400"),
+            "a body framing header is not an upgrade: {}",
+            String::from_utf8_lossy(&written[..])
+        );
     }
 }

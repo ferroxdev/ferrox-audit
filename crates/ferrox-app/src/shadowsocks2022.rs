@@ -870,6 +870,7 @@ pub(crate) struct MuxWriter<W> {
     outbound: Outbound,
     writer: W,
     buf: Vec<u8>,
+    pending: Option<std::io::Error>,
 }
 
 impl<W: Write> MuxWriter<W> {
@@ -886,12 +887,16 @@ impl<W: Write> MuxWriter<W> {
             outbound,
             writer,
             buf: crate::proxy::RelayBuf::with_len(SEAL_HEAD + MAX_CHUNK + TAG_LEN).into_vec(),
+            pending: None,
         }
     }
 }
 
 impl<W: Write> Write for MuxWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(error) = self.pending.take() {
+            return Err(error);
+        }
         let mut offset = 0;
         while offset < buf.len() {
             let take = (buf.len() - offset).min(MAX_CHUNK);
@@ -906,7 +911,13 @@ impl<W: Write> Write for MuxWriter<W> {
                     }
                 }
             };
-            sealed?;
+            if let Err(error) = sealed {
+                if offset == 0 {
+                    return Err(error);
+                }
+                self.pending = Some(error);
+                return Ok(offset);
+            }
             offset += take;
         }
         Ok(buf.len())
@@ -918,8 +929,11 @@ impl<W: Write> Write for MuxWriter<W> {
             if buf.is_empty() {
                 continue;
             }
-            self.write(buf)?;
-            total += buf.len();
+            let n = self.write(buf)?;
+            total += n;
+            if n < buf.len() {
+                return Ok(total);
+            }
         }
         Ok(total)
     }
@@ -4593,6 +4607,38 @@ mod tests {
         assert!(
             replay.seen(&key, 1_060),
             "a rotation after the retry still holds the key"
+        );
+    }
+
+    #[test]
+    fn a_mux_write_returns_the_chunks_it_accepted() {
+        struct Flaky {
+            calls: usize,
+        }
+        impl Write for Flaky {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                if self.calls >= 2 {
+                    return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let send = Cipher::from_psk(Method::Aes256Gcm, &[7u8; 32], &[9u8; 32]).expect("derives");
+        let mut writer = MuxWriter::client(Flaky { calls: 0 }, send);
+        let data = vec![0u8; MAX_CHUNK + 1];
+        assert_eq!(
+            writer.write(&data).expect("the first chunk is on the wire"),
+            MAX_CHUNK,
+            "only the accepted chunk is claimed"
+        );
+        assert!(
+            writer.write(&[1]).is_err(),
+            "the caller learns about the failed chunk on its next call"
         );
     }
 }

@@ -1215,6 +1215,9 @@ pub(crate) fn connect(
     read.write_all(handshake.as_bytes()).ok()?;
     let (head, at) = read_head(&mut read)?;
     check_response(&head[..at], &key)?;
+    if early && !echoes_early(&head[..at], first) {
+        return None;
+    }
     // The kept read takes what rode in behind the `101`, so the first frame is already the reader's own buffer.
     let (reader, writer) = split(read, Vec::new(), head, at, true)?;
     start_heartbeat(&writer, heartbeat);
@@ -1256,6 +1259,20 @@ fn has_token_bytes(head: &[u8], name: &[u8], token: &[u8]) -> bool {
             && line[at + 1..]
                 .split(|byte| *byte == b',')
                 .any(|part| trim_ascii(part).eq_ignore_ascii_case(token))
+    })
+}
+
+fn echoes_early(head: &[u8], first: &[u8]) -> bool {
+    let mut coded = String::new();
+    ferrox_core::transport::early_encode_into(&mut coded, first);
+    let coded = coded.as_bytes();
+    head.split(|byte| *byte == b'\n').skip(1).any(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(at) = ferrox_core::foxy::octet_in(line, 0, b':') else {
+            return false;
+        };
+        trim_ascii(&line[..at]).eq_ignore_ascii_case(b"sec-websocket-protocol")
+            && trim_ascii(&line[at + 1..]) == coded
     })
 }
 
@@ -1318,6 +1335,9 @@ pub(crate) fn connect_split<R: Read, W: crate::proxy::FrameWrite + 'static>(
     let (head, at) =
         crate::proxy::read_exact_head(&mut read, HEAD_LIMIT, crate::budgets::head_arrival())?;
     check_response(&head[..at], &key)?;
+    if early && !echoes_early(&head[..at], first) {
+        return None;
+    }
     let (reader, writer) = split_halves(read, write, Vec::new(), head, at, true);
     start_heartbeat(&writer, heartbeat);
     if !early && !first.is_empty() && !writer.send(first) {
@@ -3190,5 +3210,59 @@ mod tests {
             .expect("writes");
         server.join().expect("joins");
         drop(stream);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn early_data_requires_its_subprotocol_echo() {
+        let (client_read, mut server) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let client_write = client_read.try_clone().expect("clone");
+        let server = thread::spawn(move || {
+            server
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("timeout");
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                let n = server.read(&mut buf).expect("reads the request");
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request);
+            let key = text
+                .split("Sec-WebSocket-Key: ")
+                .nth(1)
+                .expect("key")
+                .split("\r\n")
+                .next()
+                .expect("line");
+            let accept = accept_key(key.as_bytes());
+            write!(
+                server,
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                base64_text(&accept)
+            )
+            .expect("writes the switch");
+        });
+        let got = connect_split(
+            client_read,
+            client_write,
+            "edge.example",
+            "/",
+            4096,
+            b"early",
+            &[],
+            0,
+        );
+        assert!(
+            got.is_none(),
+            "a 101 without the offered subprotocol is not this upgrade"
+        );
+        server.join().expect("joins");
     }
 }

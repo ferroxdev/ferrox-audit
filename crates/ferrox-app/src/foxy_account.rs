@@ -369,9 +369,11 @@ impl Reply {
     #[must_use]
     pub(crate) fn field(&self, name: &str) -> Option<String> {
         let text = String::from_utf8_lossy(&self.body);
-        let needle = format!("\"{name}\":");
+        let needle = format!("\"{name}\"");
         let at = text.find(&needle)? + needle.len();
         let rest = text[at..].trim_start();
+        let rest = rest.strip_prefix(':')?;
+        let rest = rest.trim_start();
         let value = match rest.strip_prefix('"') {
             Some(quoted) => quoted.split('"').next().unwrap_or_default(),
             None => rest
@@ -4274,5 +4276,18 @@ mod padded_identity {
             .expect("a padded code is sanitized to 424242 and verifies");
         assert!(!account.needs_code(), "the code clears the wait");
         assert!(account.current().token.starts_with("eyJ"), "and mints");
+    }
+}
+
+#[cfg(test)]
+mod reply_fields {
+    #[test]
+    fn a_field_survives_whitespace_around_its_colon() {
+        let reply = super::Reply {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"access_token" : "granted"}"#.to_vec(),
+        };
+        assert_eq!(reply.field("access_token").as_deref(), Some("granted"));
     }
 }

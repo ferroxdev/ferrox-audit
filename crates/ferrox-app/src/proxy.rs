@@ -15684,8 +15684,8 @@ fn reality_edges(server: &ferrox_core::tls::RealityServerConfig, stream: &Connec
     if server.xver > 0 {
         // `Edges::of` takes a `&TcpStream`; reading both ends through the seam lets a unix leg yield the same `None` ends an unbound TCP stream does.
         Edges {
-            peer: stream.peer_addr().ok(),
-            local: stream.local_addr().ok(),
+            local: stream.peer_addr().ok(),
+            peer: stream.local_addr().ok(),
         }
     } else {
         Edges::default()
@@ -57088,6 +57088,22 @@ mod tests {
         let edges = reality_edges(&proxied, &stream);
         assert!(edges.peer.is_some() && edges.local.is_some());
         assert_ne!(edges.peer, edges.local);
+    }
+
+    #[test]
+    fn reality_edges_report_the_client_as_the_source() {
+        let listener = crate::conn::test_bind("127.0.0.1:0").expect("binds");
+        let origin = listener.local_addr().expect("addr");
+        let client = Connection::connect(("127.0.0.1", origin.port())).expect("connects");
+        let source = client.local_addr().expect("source");
+        let (server, _) = listener.accept().expect("accepts");
+        let proxied = ferrox_core::tls::RealityServerConfig {
+            xver: 1,
+            ..ferrox_core::tls::RealityServerConfig::default()
+        };
+        let edges = reality_edges(&proxied, &Connection::Tcp(server));
+        assert_eq!(edges.local, Some(source), "the client is the source");
+        assert_eq!(edges.peer, Some(origin), "the listener is the destination");
     }
 
     #[test]

@@ -153,11 +153,12 @@ fn feed_extent(fresh: &[u8], feed: &mut Feeding) {
             feed.shaped = Shaped::Client;
         }
     }
-    // the cipher reads only once the read has whole samples in reach
-    if feed.shaped != Shaped::Nothing && !feed.sampled && feed.run >= 79 && feed.left >= 79 {
-        feed.sampled = true;
+    if feed.shaped == Shaped::Server && !feed.sampled && feed.head_len > 43 {
         let at = 44 + usize::from(feed.head[43]);
-        feed.cipher = u16::from_be_bytes([feed.head[at], feed.head[at + 1]]);
+        if at + 2 <= feed.head_len {
+            feed.sampled = true;
+            feed.cipher = u16::from_be_bytes([feed.head[at], feed.head[at + 1]]);
+        }
     }
     scan_extent(fresh, feed);
 }
@@ -699,7 +700,7 @@ impl<S: Read + Write + RecordAlignment> Link<S> {
                 tls.cipher = feed.cipher;
             }
             if feed.found {
-                tls.enable_xtls = tls.cipher != TLS_AES_128_CCM_8_SHA256;
+                tls.enable_xtls = tls.cipher != 0 && tls.cipher != TLS_AES_128_CCM_8_SHA256;
                 tls.budget = 0;
             } else if feed.left > 0 && feed.scanned >= feed.left {
                 tls.budget = 0;
@@ -990,7 +991,7 @@ impl Tls {
                 self.server_hello_left = (usize::from(head[3]) << 8 | usize::from(head[4])) + 5;
                 self.present = true;
                 self.twelve_or_above = true;
-                if bytes.len() >= 79 && self.server_hello_left >= 79 {
+                if self.cipher == 0 && bytes.len() > 43 {
                     let at = 44 + usize::from(bytes[43]);
                     if let Some(pair) = bytes.get(at..at.saturating_add(2)) {
                         self.cipher = u16::from_be_bytes([pair[0], pair[1]]);
@@ -1006,7 +1007,7 @@ impl Tls {
         let scan = self.server_hello_left.min(bytes.len());
         self.server_hello_left = self.server_hello_left.saturating_sub(bytes.len());
         if supports_tls13(&bytes[..scan]) {
-            self.enable_xtls = self.cipher != TLS_AES_128_CCM_8_SHA256;
+            self.enable_xtls = self.cipher != 0 && self.cipher != TLS_AES_128_CCM_8_SHA256;
             self.budget = 0;
         } else if self.server_hello_left == 0 {
             self.budget = 0;
@@ -2293,6 +2294,42 @@ mod tests {
         assert!(
             !link.tls.snapshot().twelve_or_above,
             "a ClientHello says nothing about a version"
+        );
+    }
+
+    fn short_server_hello(cipher: u16) -> Vec<u8> {
+        let mut hello = vec![0u8; 61];
+        hello[..3].copy_from_slice(&TLS_SERVER_HELLO);
+        hello[3..5].copy_from_slice(&56u16.to_be_bytes());
+        hello[5] = 0x02;
+        hello[44..46].copy_from_slice(&cipher.to_be_bytes());
+        hello[46..52].copy_from_slice(&[0x00, 0x2b, 0x00, 0x02, 0x03, 0x04]);
+        hello
+    }
+
+    #[test]
+    fn a_short_hello_still_reads_its_cipher() {
+        let mut tls = Tls::new();
+        tls.observe(&short_server_hello(TLS_AES_128_CCM_8_SHA256));
+        assert!(
+            !tls.enable_xtls,
+            "a PSK-only hello's cipher is not an unknown one"
+        );
+        let mut eligible = Tls::new();
+        eligible.observe(&short_server_hello(0x1301));
+        assert!(
+            eligible.enable_xtls,
+            "an eligible cipher enables direct mode"
+        );
+    }
+
+    #[test]
+    fn an_unread_cipher_keeps_direct_mode_off() {
+        let mut tls = Tls::new();
+        tls.observe(&short_server_hello(0));
+        assert!(
+            !tls.enable_xtls,
+            "an unknown cipher cannot enable direct mode"
         );
     }
 }

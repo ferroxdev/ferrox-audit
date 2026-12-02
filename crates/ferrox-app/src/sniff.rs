@@ -132,7 +132,12 @@ impl Sniffing {
         want_attrs: bool,
         buffer: &mut [u8],
     ) -> (Option<Sniffed>, Vec<(String, String)>) {
-        let _ = client.set_read_timeout(Some(SNIFF_WAIT));
+        let Ok(prior) = client.read_timeout() else {
+            return (None, Vec::new());
+        };
+        if client.set_read_timeout(Some(SNIFF_WAIT)).is_err() {
+            return (None, Vec::new());
+        }
         let mut attrs = Vec::new();
         let deadline = Instant::now() + SNIFF_WAIT;
         let found = loop {
@@ -163,7 +168,7 @@ impl Sniffing {
                 Err(_) => break None,
             }
         };
-        let _ = client.set_read_timeout(None);
+        let _ = client.set_read_timeout(prior);
         (found, attrs)
     }
 
@@ -1066,5 +1071,37 @@ mod tests {
         records.extend_from_slice(&(rest.len() as u16).to_be_bytes());
         records.extend_from_slice(rest);
         assert_eq!(sniff_tls(&records).unwrap(), "split.test");
+    }
+
+    #[test]
+    fn a_probe_restores_the_timeout_it_found() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
+        let address = listener.local_addr().expect("addr");
+        let stream = std::net::TcpStream::connect(address).expect("connects");
+        let (server, _) = listener.accept().expect("accepts");
+        drop(server);
+        let client = crate::conn::Connection::Tcp(stream);
+        let five = Duration::from_secs(5);
+        client.set_read_timeout(Some(five)).expect("sets");
+        let sniffing = Sniffing {
+            enabled: true,
+            protocols: Vec::new(),
+            domains_excluded: None,
+            ips_excluded: None,
+            metadata_only: false,
+            route_only: false,
+        };
+        let mut buffer = vec![0u8; SNIFF_LIMIT];
+        let _ = sniffing.probe_tcp(
+            &Destination::Address("192.0.2.1:80".parse().expect("parses")),
+            &client,
+            false,
+            &mut buffer,
+        );
+        assert_eq!(
+            client.read_timeout().expect("reads"),
+            Some(five),
+            "the probe puts the caller's timeout back"
+        );
     }
 }

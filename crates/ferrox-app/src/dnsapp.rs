@@ -455,6 +455,9 @@ impl Resolver {
         let mut servers = Vec::new();
         if let Some(list) = dns.get("servers").and_then(Json::as_arr) {
             for item in list {
+                policies.reserve(item);
+            }
+            for item in list {
                 servers.push(parse_server(
                     item,
                     strategy,
@@ -1702,10 +1705,21 @@ fn parse_server(
 #[derive(Default)]
 struct PolicyIds {
     ids: HashMap<String, u32>,
+    reserved: Vec<u32>,
     next: u32,
 }
 
 impl PolicyIds {
+    /// An explicit `policyID` must not be handed to a server that names none.
+    fn reserve(&mut self, item: &Json) {
+        let Some(id) = item.get("policyID").and_then(Json::as_u32) else {
+            return;
+        };
+        if !self.reserved.contains(&id) {
+            self.reserved.push(id);
+        }
+    }
+
     /// The reference groups servers whose policy fields agree, in first-seen order starting at 1.
     fn get(&mut self, item: &Json) -> u32 {
         let mut key = String::new();
@@ -1770,7 +1784,12 @@ impl PolicyIds {
         if let Some(id) = self.ids.get(&key) {
             return *id;
         }
-        self.next += 1;
+        loop {
+            self.next += 1;
+            if !self.reserved.contains(&self.next) {
+                break;
+            }
+        }
         self.ids.insert(key, self.next);
         self.next
     }
@@ -3179,6 +3198,26 @@ mod resolver_tests {
             .map(|server| server.policy_id)
             .collect();
         assert_eq!(ids, [1, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_generated_policy_id_skips_an_explicit_one() {
+        let resolver = Arc::new(
+            Resolver::from_root(&root(
+                r#"{"dns":{"servers":[
+                    {"address":"udp://192.0.2.1","policyID":1},
+                    {"address":"udp://192.0.2.2"}
+                ]}}"#,
+            ))
+            .expect("resolver")
+            .expect("configured"),
+        );
+        let ids: Vec<u32> = resolver
+            .servers
+            .iter()
+            .map(|server| server.policy_id)
+            .collect();
+        assert_eq!(ids, [1, 2], "the reserved id is not handed out again");
     }
 
     #[test]

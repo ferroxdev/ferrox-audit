@@ -117,7 +117,8 @@ impl Rate {
         } else {
             &mut self.write
         };
-        if self.close_after_exhausted && bucket.exhausted() {
+        let free = bucket.unthrottled.saturating_sub(bucket.seen);
+        if self.close_after_exhausted && (free == 0 || bytes > free) {
             return Account::Close;
         }
         Account::Wait(bucket.account(bytes))
@@ -175,5 +176,11 @@ mod tests {
         assert_eq!(rate.read(100), Account::Wait(Duration::ZERO));
         assert_eq!(rate.read(1), Account::Close);
         assert_eq!(rate.write(1), Account::Close);
+    }
+
+    #[test]
+    fn a_call_that_crosses_the_allowance_closes() {
+        let mut rate = Rate::new(1, 100, 0, 0, true);
+        assert_eq!(rate.read(4096), Account::Close);
     }
 }
