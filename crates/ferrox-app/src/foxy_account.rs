@@ -369,11 +369,9 @@ impl Reply {
     #[must_use]
     pub(crate) fn field(&self, name: &str) -> Option<String> {
         let text = String::from_utf8_lossy(&self.body);
-        let needle = format!("\"{name}\"");
+        let needle = format!("\"{name}\":");
         let at = text.find(&needle)? + needle.len();
         let rest = text[at..].trim_start();
-        let rest = rest.strip_prefix(':')?;
-        let rest = rest.trim_start();
         let value = match rest.strip_prefix('"') {
             Some(quoted) => quoted.split('"').next().unwrap_or_default(),
             None => rest

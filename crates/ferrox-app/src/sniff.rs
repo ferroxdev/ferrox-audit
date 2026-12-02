@@ -132,12 +132,7 @@ impl Sniffing {
         want_attrs: bool,
         buffer: &mut [u8],
     ) -> (Option<Sniffed>, Vec<(String, String)>) {
-        let Ok(prior) = client.read_timeout() else {
-            return (None, Vec::new());
-        };
-        if client.set_read_timeout(Some(SNIFF_WAIT)).is_err() {
-            return (None, Vec::new());
-        }
+        let _ = client.set_read_timeout(Some(SNIFF_WAIT));
         let mut attrs = Vec::new();
         let deadline = Instant::now() + SNIFF_WAIT;
         let found = loop {
@@ -168,7 +163,7 @@ impl Sniffing {
                 Err(_) => break None,
             }
         };
-        let _ = client.set_read_timeout(prior);
+        let _ = client.set_read_timeout(None);
         (found, attrs)
     }
 

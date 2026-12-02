@@ -502,9 +502,6 @@ pub(crate) fn serve(
         || (!udp && !ip)
         || !capsules_ok(text)
         || crate::proxy::header_value_in(text, "host").is_none()
-        || crate::proxy::header_value_in(text, "content-length").is_some()
-        || crate::proxy::header_value_in(text, "content-type").is_some()
-        || crate::proxy::header_value_in(text, "transfer-encoding").is_some()
     {
         wire.send(&refusal(400));
         return;

@@ -117,8 +117,7 @@ impl Rate {
         } else {
             &mut self.write
         };
-        let free = bucket.unthrottled.saturating_sub(bucket.seen);
-        if self.close_after_exhausted && (free == 0 || bytes > free) {
+        if self.close_after_exhausted && bucket.exhausted() {
             return Account::Close;
         }
         Account::Wait(bucket.account(bytes))

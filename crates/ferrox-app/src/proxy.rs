@@ -15684,8 +15684,8 @@ fn reality_edges(server: &ferrox_core::tls::RealityServerConfig, stream: &Connec
     if server.xver > 0 {
         // `Edges::of` takes a `&TcpStream`; reading both ends through the seam lets a unix leg yield the same `None` ends an unbound TCP stream does.
         Edges {
-            local: stream.peer_addr().ok(),
-            peer: stream.local_addr().ok(),
+            peer: stream.peer_addr().ok(),
+            local: stream.local_addr().ok(),
         }
     } else {
         Edges::default()

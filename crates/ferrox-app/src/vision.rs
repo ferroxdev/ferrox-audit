@@ -153,12 +153,11 @@ fn feed_extent(fresh: &[u8], feed: &mut Feeding) {
             feed.shaped = Shaped::Client;
         }
     }
-    if feed.shaped == Shaped::Server && !feed.sampled && feed.head_len > 43 {
+    // the cipher reads only once the read has whole samples in reach
+    if feed.shaped != Shaped::Nothing && !feed.sampled && feed.run >= 79 && feed.left >= 79 {
+        feed.sampled = true;
         let at = 44 + usize::from(feed.head[43]);
-        if at + 2 <= feed.head_len {
-            feed.sampled = true;
-            feed.cipher = u16::from_be_bytes([feed.head[at], feed.head[at + 1]]);
-        }
+        feed.cipher = u16::from_be_bytes([feed.head[at], feed.head[at + 1]]);
     }
     scan_extent(fresh, feed);
 }
@@ -700,7 +699,7 @@ impl<S: Read + Write + RecordAlignment> Link<S> {
                 tls.cipher = feed.cipher;
             }
             if feed.found {
-                tls.enable_xtls = tls.cipher != 0 && tls.cipher != TLS_AES_128_CCM_8_SHA256;
+                tls.enable_xtls = tls.cipher != TLS_AES_128_CCM_8_SHA256;
                 tls.budget = 0;
             } else if feed.left > 0 && feed.scanned >= feed.left {
                 tls.budget = 0;
@@ -991,7 +990,7 @@ impl Tls {
                 self.server_hello_left = (usize::from(head[3]) << 8 | usize::from(head[4])) + 5;
                 self.present = true;
                 self.twelve_or_above = true;
-                if self.cipher == 0 && bytes.len() > 43 {
+                if bytes.len() >= 79 && self.server_hello_left >= 79 {
                     let at = 44 + usize::from(bytes[43]);
                     if let Some(pair) = bytes.get(at..at.saturating_add(2)) {
                         self.cipher = u16::from_be_bytes([pair[0], pair[1]]);
@@ -1007,7 +1006,7 @@ impl Tls {
         let scan = self.server_hello_left.min(bytes.len());
         self.server_hello_left = self.server_hello_left.saturating_sub(bytes.len());
         if supports_tls13(&bytes[..scan]) {
-            self.enable_xtls = self.cipher != 0 && self.cipher != TLS_AES_128_CCM_8_SHA256;
+            self.enable_xtls = self.cipher != TLS_AES_128_CCM_8_SHA256;
             self.budget = 0;
         } else if self.server_hello_left == 0 {
             self.budget = 0;

@@ -1215,9 +1215,6 @@ pub(crate) fn connect(
     read.write_all(handshake.as_bytes()).ok()?;
     let (head, at) = read_head(&mut read)?;
     check_response(&head[..at], &key)?;
-    if early && !echoes_early(&head[..at], first) {
-        return None;
-    }
     // The kept read takes what rode in behind the `101`, so the first frame is already the reader's own buffer.
     let (reader, writer) = split(read, Vec::new(), head, at, true)?;
     start_heartbeat(&writer, heartbeat);
@@ -1259,20 +1256,6 @@ fn has_token_bytes(head: &[u8], name: &[u8], token: &[u8]) -> bool {
             && line[at + 1..]
                 .split(|byte| *byte == b',')
                 .any(|part| trim_ascii(part).eq_ignore_ascii_case(token))
-    })
-}
-
-fn echoes_early(head: &[u8], first: &[u8]) -> bool {
-    let mut coded = String::new();
-    ferrox_core::transport::early_encode_into(&mut coded, first);
-    let coded = coded.as_bytes();
-    head.split(|byte| *byte == b'\n').skip(1).any(|line| {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let Some(at) = ferrox_core::foxy::octet_in(line, 0, b':') else {
-            return false;
-        };
-        trim_ascii(&line[..at]).eq_ignore_ascii_case(b"sec-websocket-protocol")
-            && trim_ascii(&line[at + 1..]) == coded
     })
 }
 
@@ -1335,9 +1318,6 @@ pub(crate) fn connect_split<R: Read, W: crate::proxy::FrameWrite + 'static>(
     let (head, at) =
         crate::proxy::read_exact_head(&mut read, HEAD_LIMIT, crate::budgets::head_arrival())?;
     check_response(&head[..at], &key)?;
-    if early && !echoes_early(&head[..at], first) {
-        return None;
-    }
     let (reader, writer) = split_halves(read, write, Vec::new(), head, at, true);
     start_heartbeat(&writer, heartbeat);
     if !early && !first.is_empty() && !writer.send(first) {
@@ -3241,7 +3221,7 @@ mod tests {
                 .split("\r\n")
                 .next()
                 .expect("line");
-            let accept = accept_key(key.as_bytes());
+            let accept = accept_key(key);
             write!(
                 server,
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",

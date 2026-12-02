@@ -870,7 +870,6 @@ pub(crate) struct MuxWriter<W> {
     outbound: Outbound,
     writer: W,
     buf: Vec<u8>,
-    pending: Option<std::io::Error>,
 }
 
 impl<W: Write> MuxWriter<W> {
@@ -887,16 +886,12 @@ impl<W: Write> MuxWriter<W> {
             outbound,
             writer,
             buf: crate::proxy::RelayBuf::with_len(SEAL_HEAD + MAX_CHUNK + TAG_LEN).into_vec(),
-            pending: None,
         }
     }
 }
 
 impl<W: Write> Write for MuxWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if let Some(error) = self.pending.take() {
-            return Err(error);
-        }
         let mut offset = 0;
         while offset < buf.len() {
             let take = (buf.len() - offset).min(MAX_CHUNK);
@@ -911,13 +906,7 @@ impl<W: Write> Write for MuxWriter<W> {
                     }
                 }
             };
-            if let Err(error) = sealed {
-                if offset == 0 {
-                    return Err(error);
-                }
-                self.pending = Some(error);
-                return Ok(offset);
-            }
+            sealed?;
             offset += take;
         }
         Ok(buf.len())
@@ -929,11 +918,8 @@ impl<W: Write> Write for MuxWriter<W> {
             if buf.is_empty() {
                 continue;
             }
-            let n = self.write(buf)?;
-            total += n;
-            if n < buf.len() {
-                return Ok(total);
-            }
+            self.write(buf)?;
+            total += buf.len();
         }
         Ok(total)
     }
